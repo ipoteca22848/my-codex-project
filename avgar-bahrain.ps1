@@ -1,4 +1,17 @@
 & {
+$session=@{id='';last=[datetime]::MinValue;names=[Collections.Generic.List[string]]::new()}
+$endpoint='https://avgar-bahrain-live.brightcargo17.chatgpt.site/push'
+function Publish-Step($stage,$count=0,$hits=0,$share=$false){
+ if(!$session.id){return}
+ if($stage -eq 7 -and ([datetime]::UtcNow-$session.last).TotalSeconds -lt 5){return}
+ $session.last=[datetime]::UtcNow
+ $payload=@{id=$session.id;stage=$stage;count=$count;hits=$hits}
+ if($share){$payload.names=$session.names.ToArray()}
+ try{
+ $reply=Invoke-RestMethod -Uri $endpoint -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($payload|ConvertTo-Json -Compress))) -TimeoutSec 8 -MaximumRedirection 0 -ErrorAction Stop
+ if(!$reply.ok){throw 'offline'}
+ }catch{Write-Warning 'Отправка не подтверждена. Проверьте код и соединение. Дальше проверка только локальная.';$session.id=''}
+}
 Add-Type -AssemblyName Microsoft.VisualBasic
 $ErrorActionPreference='Stop'
 function Invoke-Checks {
@@ -6,6 +19,7 @@ $ErrorActionPreference='SilentlyContinue'
 # 1. ПРОВЕРКА ПРОЦЕССОВ ИГРЫ И СКРЫТЫХ МОДУЛЕЙ В ОЗУ
 Write-Host "`n[1/7] Анализ процессов Minecraft и загруженных библиотек..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 1 из 7' -PercentComplete 0
+Publish-Step 1
 Write-Output "`n[1/7] Анализ процессов Minecraft и загруженных библиотек..."
 $mc = Get-Process -Name "javaw", "java"
 if ($mc) {
@@ -28,6 +42,7 @@ if ($mc) {
 # 2. ПРОВЕРКА ВСЕХ НЕСТАНДАРТНЫХ ПРОЦЕССОВ В ПАМЯТИ ПК
 Write-Host "`n[2/7] Проверка активных процессов вне системных папок..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 2 из 7' -PercentComplete 14
+Publish-Step 2
 Write-Output "`n[2/7] Проверка активных процессов вне системных папок..."
 $suspProcs = Get-CimInstance Win32_Process | Where-Object {
     $_.ExecutablePath -and
@@ -42,6 +57,7 @@ if ($suspProcs) {
 # 3. ПРОВЕРКА РЕЕСТРА ЗАПУСКОВ: BAM + RUNMRU (WIN+R) + USERASSIST
 Write-Host "`n[3/7] Проверка реестра запусков (BAM и история Win+R)..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 3 из 7' -PercentComplete 29
+Publish-Step 3
 Write-Output "`n[3/7] Проверка реестра запусков (BAM и история Win+R)..."
 # История Win+R (RunMRU)
 $runMru = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU"
@@ -67,6 +83,7 @@ foreach ($bp in $bamPaths) {
 # 4. ПРОВЕРКА PREFETCH (СЛЕДЫ ЗАПУСКА ЗА ПОСЛЕДНИЕ 48 ЧАСОВ)
 Write-Host "`n[4/7] Проверка Prefetch (несистемные запуски за 48 часов)..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 4 из 7' -PercentComplete 43
+Publish-Step 4
 Write-Output "`n[4/7] Проверка Prefetch (несистемные запуски за 48 часов)..."
 $pf = Get-ChildItem -Path "C:\Windows\Prefetch\*.pf" | Where-Object {
     $_.LastWriteTime -gt (Get-Date).AddHours(-48) -and
@@ -81,6 +98,7 @@ if ($pf) {
 # 5. ПРОВЕРКА СЕТИ И DNS-КЭША
 Write-Host "`n[5/7] Проверка DNS-кэша на домены читов/лоадеров..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 5 из 7' -PercentComplete 57
+Publish-Step 5
 Write-Output "`n[5/7] Проверка DNS-кэша на домены читов/лоадеров..."
 $dns = Get-DnsClientCache | Where-Object {
     $_.Entry -match "system|dlc|cheat|auth|loader|unhook|destruct|bypass|inject" -and
@@ -96,6 +114,7 @@ if ($dns) {
 # 6. ПРОВЕРКА ИСТОРИИ КОМАНД (С ФИЛЬТРОМ ВАШИХ ПРОВЕРОК)
 Write-Host "`n[6/7] Проверка истории консоли (очищенная от прошлых проверок)..." -ForegroundColor Cyan
 Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 6 из 7' -PercentComplete 71
+Publish-Step 6
 Write-Output "`n[6/7] Проверка истории консоли (очищенная от прошлых проверок)..."
 $hist = (Join-Path $env:APPDATA "Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt")
 if (Test-Path $hist) {
@@ -140,11 +159,13 @@ function Invoke-Action($action,$id){
             Write-Progress -Activity "avgar × bahrain" -Status "Поиск на $root" -PercentComplete -1
             Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
                 $seen++; if($seen % 2000 -eq 0){Write-Progress -Activity "avgar × bahrain" -Status "Диск $root · Объектов $seen · Совпадений $($all.Count)" -PercentComplete -1}
+                if($seen % 2000 -eq 0){Publish-Step 7 $seen $all.Count}
                 $_.FullName -notmatch '\\Windows\\WinSxS|\\Windows\\servicing|\\Program Files\\WindowsApps' -and
                 $_.Name -match 'systemdlc|system_dlc|sysdlc|systemclient'
             } | ForEach-Object {
                 $f=$_
                 $all.Add("$($f.FullName) · $($f.LastWriteTime)")
+                if($f -is [IO.FileInfo] -and $session.names.Count -lt 100 -and $f.Name -notmatch "[\p{Cc}\p{Cf}]"){$session.names.Add($f.Name)}
                 if(Test-Candidate $f){$list.Add(@{path=$f.FullName;size=$f.Length;stamp=$f.LastWriteTimeUtc.Ticks})}
             }
         }
@@ -170,16 +191,27 @@ function Invoke-Action($action,$id){
 }
 
 
-Write-Host 'avgar × bahrain · Локальная проверка. История команд, запусков и DNS будет видна в консоли. Передача данных отключена.'
+Write-Host "avgar × bahrain · $endpoint"
+Write-Host 'Сканер покажет историю команд, запусков и DNS в этой консоли. Не показывайте экран с личными данными.'
+Write-Host 'Владельцу сеанса можно передать этапы и счётчики. Только после отдельного согласия — до 100 имён файлов. Передавайте данные только знакомому получателю. Доступ к отчёту длится час.'
+$code=(Read-Host 'Введите код от владельца панели или Enter для локального режима').Trim()
+if($code){
+ if($code -notmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$'){Write-Warning 'Неверный код';return}
+ if((Read-Host 'Разрешить передачу этапов и счётчиков? Введите 1 для согласия') -eq '1'){$session.id=$code}
+}
 if((Read-Host 'Начать проверку? Введите 1 для согласия') -ne '1'){return}
 try {$r=Invoke-Action scan} finally {Write-Progress -Activity 'avgar × bahrain' -Completed}
 Write-Host "Проверено объектов: $($r.count). Совпадений: $($r.all.Count)"
 $r.all | Out-Host
-if((Read-Host 'Сохранить для передачи только имена совпадений, без путей и истории? Введите 1') -eq '1'){
- $dest=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) ("avgar-"+[guid]::NewGuid().ToString('N')+'.json')
- $names=@($r.all | ForEach-Object {[IO.Path]::GetFileName(($_ -split ' · ')[0])})
- @{version=1;checked=$r.count;names=$names;date=(Get-Date -Format s)} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $dest -Encoding UTF8
- Write-Host "Отчёт для ручной передачи: $dest"
+if($session.id){
+ $share=$false
+ if($session.names.Count){
+ Write-Host "Список для отправки владельцу сеанса $($session.id) на $endpoint"
+ $session.names | ForEach-Object {Write-Host "• $_"}
+ $share=(Read-Host 'Отправить именно эти имена без путей? Введите ДА для согласия, иначе Enter') -eq 'ДА'
+ }
+ Publish-Step 8 $r.count $r.all.Count $share
+ if($session.id){Write-Host 'Итоговые счётчики переданы.';if($share){Write-Host 'Имена переданы.'}}
 }
 if($r.paths.Count){
  Add-Type -AssemblyName System.Windows.Forms
