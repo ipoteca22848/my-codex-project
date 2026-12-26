@@ -4,6 +4,8 @@ $ErrorActionPreference='Stop'
 function Invoke-Checks {
 $ErrorActionPreference='SilentlyContinue'
 # 1. ПРОВЕРКА ПРОЦЕССОВ ИГРЫ И СКРЫТЫХ МОДУЛЕЙ В ОЗУ
+Write-Host "`n[1/7] Анализ процессов Minecraft и загруженных библиотек..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 1 из 7' -PercentComplete 0
 Write-Output "`n[1/7] Анализ процессов Minecraft и загруженных библиотек..."
 $mc = Get-Process -Name "javaw", "java"
 if ($mc) {
@@ -24,6 +26,8 @@ if ($mc) {
 }
 
 # 2. ПРОВЕРКА ВСЕХ НЕСТАНДАРТНЫХ ПРОЦЕССОВ В ПАМЯТИ ПК
+Write-Host "`n[2/7] Проверка активных процессов вне системных папок..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 2 из 7' -PercentComplete 14
 Write-Output "`n[2/7] Проверка активных процессов вне системных папок..."
 $suspProcs = Get-CimInstance Win32_Process | Where-Object {
     $_.ExecutablePath -and
@@ -36,6 +40,8 @@ if ($suspProcs) {
 }
 
 # 3. ПРОВЕРКА РЕЕСТРА ЗАПУСКОВ: BAM + RUNMRU (WIN+R) + USERASSIST
+Write-Host "`n[3/7] Проверка реестра запусков (BAM и история Win+R)..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 3 из 7' -PercentComplete 29
 Write-Output "`n[3/7] Проверка реестра запусков (BAM и история Win+R)..."
 # История Win+R (RunMRU)
 $runMru = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU"
@@ -59,6 +65,8 @@ foreach ($bp in $bamPaths) {
 }
 
 # 4. ПРОВЕРКА PREFETCH (СЛЕДЫ ЗАПУСКА ЗА ПОСЛЕДНИЕ 48 ЧАСОВ)
+Write-Host "`n[4/7] Проверка Prefetch (несистемные запуски за 48 часов)..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 4 из 7' -PercentComplete 43
 Write-Output "`n[4/7] Проверка Prefetch (несистемные запуски за 48 часов)..."
 $pf = Get-ChildItem -Path "C:\Windows\Prefetch\*.pf" | Where-Object {
     $_.LastWriteTime -gt (Get-Date).AddHours(-48) -and
@@ -71,6 +79,8 @@ if ($pf) {
 }
 
 # 5. ПРОВЕРКА СЕТИ И DNS-КЭША
+Write-Host "`n[5/7] Проверка DNS-кэша на домены читов/лоадеров..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 5 из 7' -PercentComplete 57
 Write-Output "`n[5/7] Проверка DNS-кэша на домены читов/лоадеров..."
 $dns = Get-DnsClientCache | Where-Object {
     $_.Entry -match "system|dlc|cheat|auth|loader|unhook|destruct|bypass|inject" -and
@@ -84,6 +94,8 @@ if ($dns) {
 }
 
 # 6. ПРОВЕРКА ИСТОРИИ КОМАНД (С ФИЛЬТРОМ ВАШИХ ПРОВЕРОК)
+Write-Host "`n[6/7] Проверка истории консоли (очищенная от прошлых проверок)..." -ForegroundColor Cyan
+Write-Progress -Activity 'avgar × bahrain' -Status 'Этап 6 из 7' -PercentComplete 71
 Write-Output "`n[6/7] Проверка истории консоли (очищенная от прошлых проверок)..."
 $hist = (Join-Path $env:APPDATA "Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt")
 if (Test-Path $hist) {
@@ -118,12 +130,16 @@ function Invoke-Action($action,$id){
     if($action -eq 'scan'){
         $script:report=''
         $script:files=@()
-        $out=Invoke-Checks | Out-String -Width 4000
+        Invoke-Checks | Out-Host
         $list=[Collections.Generic.List[object]]::new()
         $all=[Collections.Generic.List[string]]::new()
         $roots=@(Get-PSDrive -PSProvider FileSystem | Where-Object {$_.Used -gt 0 -and !$_.DisplayRoot -and $_.Root -match '^[A-Za-z]:\\$' -and [IO.DriveInfo]::new($_.Root).DriveType -ne 'Network'} | Select-Object -ExpandProperty Root -Unique)
+        $seen=0
         foreach($root in $roots){
+            Write-Host "[7/7] Проверка $root" -ForegroundColor Cyan
+            Write-Progress -Activity "avgar × bahrain" -Status "Поиск на $root" -PercentComplete -1
             Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+                $seen++; if($seen % 2000 -eq 0){Write-Progress -Activity "avgar × bahrain" -Status "Диск $root · Объектов $seen · Совпадений $($all.Count)" -PercentComplete -1}
                 $_.FullName -notmatch '\\Windows\\WinSxS|\\Windows\\servicing|\\Program Files\\WindowsApps' -and
                 $_.Name -match 'systemdlc|system_dlc|sysdlc|systemclient'
             } | ForEach-Object {
@@ -134,7 +150,7 @@ function Invoke-Action($action,$id){
         }
         $script:files=$list.ToArray()
         $script:report=[guid]::NewGuid().ToString('N')
-        return (@{id=$script:report;detail=$out;roots=$roots;all=$all.ToArray();paths=@($script:files | ForEach-Object {$_.path})}|ConvertTo-Json -Compress -Depth 4)
+        return @{id=$script:report;all=$all.ToArray();paths=@($script:files | ForEach-Object {$_.path});count=$seen}
     }
     if(!$script:report -or $id -cne $script:report){throw 'Expired'}
     $batch=$script:files
@@ -154,104 +170,42 @@ function Invoke-Action($action,$id){
 }
 
 
-$origin='http://127.0.0.1:18764'
-$token=[guid]::NewGuid().ToString('N')
-$html=@'
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>avgar × bahrain · Проверка Minecraft</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#101517;color:#eff5f5;font:16px/1.5 "Segoe UI",sans-serif}main{max-width:920px;margin:auto;padding:5vh 5vw}header,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}header{font-weight:700;letter-spacing:2px}small,label{color:#82ebc5;letter-spacing:0;font-size:14px}h1{font-size:clamp(30px,5vw,48px);line-height:1.12;letter-spacing:-1px;margin:55px 0 15px}p,footer{color:#afbec1}section{background:#192225;border:1px solid #304043;border-radius:20px;margin:30px 0;padding:24px}button,label{cursor:pointer}button{background:#86f0c7;color:#10271f;border:none;border-radius:10px;font:bold 15px "Segoe UI";padding:14px 20px}button+button{background:transparent;color:#dae6e8;border:1px solid #526163}button:disabled{opacity:.45;cursor:default}button:hover:enabled{filter:brightness(1.15)}article{border-top:1px solid #354447;padding:15px 0;overflow-wrap:anywhere}article b{color:#ffd093}article p{margin:4px 0}footer{font-size:14px}input{max-width:100%}h2{font-size:21px}#summary{color:#82ebc5}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 Consolas,monospace}summary{cursor:pointer;color:#86f0c7}#trash{background:#ffbc92;color:#321b11}button[hidden]{display:none}header{text-transform:none}
-</style><main><header>◎ avgar × bahrain <small>● Только на этом ПК</small></header>
-<h1>Проверка Minecraft</h1><p>Java и DLL · Процессы · Win+R и BAM · Prefetch за 48 часов · DNS · История PowerShell · Файлы и папки на локальных дисках</p>
-<section><div class=row><button id=run>Начать проверку</button><button id=clear disabled>Очистить отчёт</button></div>
-<h2 id=summary aria-live=polite>Проверка ещё не запускалась</h2>
-<pre id=paths></pre><button id=trash hidden>Переместить все в корзину</button>
-<div id=results></div></section>
-<footer>Совпадение имени не доказывает использование читов. Проверьте список перед удалением. В корзину попадут только перечисленные обычные файлы с именами, содержащими systemdlc, system_dlc, sysdlc или systemclient, на фиксированных дисках. Папки, системные объекты, ссылки и журналы Windows исключены из удаления. Недоступные записи могут быть пропущены. Отчёт содержит личные данные, включая команды PowerShell.</footer></main>
-<script>
-const el=id=>document.getElementById(id),run=el('run'),wipe=el('clear'),trash=el('trash'),summary=el('summary'),results=el('results'),paths=el('paths')
-let id=''
-async function post(action){
- const r=await fetch('/'+action,{method:'POST',headers:{'X-Scan':'SCAN_TOKEN','X-Report':id}})
- if(!r.ok)throw Error()
- return r.json()
+Write-Host 'avgar × bahrain · Локальная проверка. История команд, запусков и DNS будет видна в консоли. Передача данных отключена.'
+if((Read-Host 'Начать проверку? Введите 1 для согласия') -ne '1'){return}
+try {$r=Invoke-Action scan} finally {Write-Progress -Activity 'avgar × bahrain' -Completed}
+Write-Host "Проверено объектов: $($r.count). Совпадений: $($r.all.Count)"
+$r.all | Out-Host
+if((Read-Host 'Сохранить для передачи только имена совпадений, без путей и истории? Введите 1') -eq '1'){
+ $dest=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) ("avgar-"+[guid]::NewGuid().ToString('N')+'.json')
+ $names=@($r.all | ForEach-Object {[IO.Path]::GetFileName(($_ -split ' · ')[0])})
+ @{version=1;checked=$r.count;names=$names;date=(Get-Date -Format s)} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $dest -Encoding UTF8
+ Write-Host "Отчёт для ручной передачи: $dest"
 }
-function group(title,lines){
- const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre')
- s.textContent=title;p.textContent=lines;d.append(s,p);results.append(d)
-}
-function reset(){results.replaceChildren();paths.textContent='';trash.hidden=true;id='';wipe.disabled=true;summary.textContent='Проверка ещё не запускалась'}
-wipe.onclick=()=>{if(id)post('clear').catch(()=>{});reset()}
-window.onpagehide=reset
-run.onclick=async()=>{
- reset();run.disabled=true;summary.textContent='Проверяем ПК и локальные диски… Это может занять несколько минут.'
- try{
- const data=await post('scan');id=data.id
- summary.textContent='Файлов для переноса в корзину — '+data.paths.length
- paths.textContent=data.paths.join('\n')
- trash.hidden=!data.paths.length
- group('[7/7] Все совпадения на дисках '+data.roots.join(', ')+' · '+data.all.length,data.all.join('\n')||'Совпадений нет')
- for(const part of data.detail.trim().split(/(?=\[\d\/7\])/)){
- const [title,...lines]=part.trim().split('\n');if(title)group(title,lines.join('\n').trim()||'Нет данных')
+if($r.paths.Count){
+ Add-Type -AssemblyName System.Windows.Forms
+ $form=New-Object Windows.Forms.Form
+ $form.Text='avgar × bahrain · Проверьте список перед удалением'
+ $form.Size=New-Object Drawing.Size(760,440)
+ $box=New-Object Windows.Forms.TextBox
+ $box.Multiline=$true
+ $box.ReadOnly=$true
+ $box.ScrollBars='Both'
+ $box.WordWrap=$false
+ $box.Lines=[string[]]$r.paths
+ $box.Dock='Fill'
+ $button=New-Object Windows.Forms.Button
+ $button.Dock='Bottom'
+ $button.Height=50
+ $button.Text="Переместить перечисленные файлы в корзину ($($r.paths.Count))"
+ $button.DialogResult='Yes'
+ $form.Controls.Add($box)
+ $form.Controls.Add($button)
+ $choice=$form.ShowDialog()
+ $form.Dispose()
+ if($choice -eq 'Yes' -and [Windows.Forms.MessageBox]::Show("Совпадение имени не доказывает использование читов. Удалить все файлы из списка?",'Подтверждение','YesNo','Warning','Button2') -eq 'Yes'){
+ $result=Invoke-Action recycle $r.id | ConvertFrom-Json
+ Write-Host "Отправлено в корзину: $($result.done). Пропущено: $($result.failed.Count)"
+ $result.failed | Out-Host
  }
- }catch{summary.textContent='Проверка не завершена. Обновите страницу и повторите попытку.'}
- finally{run.disabled=wipe.disabled=false}
 }
-trash.onclick=async()=>{
- if(!confirm('Переместить в корзину все файлы из списка выше? Среди них могут быть обычные файлы.'))return
- trash.hidden=run.disabled=wipe.disabled=true
- summary.textContent='Переносим файлы…'
- try{
- const r=await post('recycle');id=''
- summary.textContent='Отправлено в корзину — '+r.done+' · Пропущено — '+r.failed.length
- paths.textContent=r.failed.length?'Не удалось перенести или файл изменился:\n'+r.failed.join('\n'):'Разделы ниже показывают результаты до удаления.'
- }catch{summary.textContent='Не удалось подтвердить результат. Проверьте корзину и повторите сканирование.'}
- finally{run.disabled=wipe.disabled=false}
 }
-</script></html>
-
-'@
-$html=$html.Replace('SCAN_TOKEN',$token)
-$server=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,18764)
-$server.ExclusiveAddressUse=$true
-$server.Start()
-Write-Host "$origin   Ctrl+C to stop"
-Start-Process $origin
-try {
-while($true){
-    $client=$server.AcceptTcpClient()
-    try {
-        $client.ReceiveTimeout=2500
-        $stream=$client.GetStream()
-        $reader=[IO.StreamReader]::new($stream)
-        $request=$reader.ReadLine()
-        $headers=@{}
-        for($i=0;$i -lt 64;$i++){
-            $line=$reader.ReadLine()
-            if(!$line){break}
-            if($line -match '^([^:]+):\s*(.*)$'){$headers[$Matches[1]]=$Matches[2]}
-        }
-        $status='403 Forbidden'
-        $body='Denied'
-        $type='text/plain'
-        if($headers.Host -eq '127.0.0.1:18764'){
-            if($request -eq 'GET / HTTP/1.1'){
-                $status='200 OK';$body=$html;$type='text/html'
-            } elseif($headers.Origin -eq $origin -and $headers['X-Scan'] -ceq $token -and $request -match '^POST /(scan|recycle|clear) HTTP/1.1$'){
-                $type='application/json'
-                try {$action=$Matches[1];$body=Invoke-Action $action $headers["X-Report"];$status='200 OK'} catch {$body='{}';$status='500 Error';Write-Warning $_.Exception.Message}
-            }
-        }
-        $bytes=[Text.Encoding]::UTF8.GetBytes($body)
-        $head="HTTP/1.1 $status`r`nContent-Type: $type; charset=utf-8`r`nContent-Length: $($bytes.Length)`r`nCache-Control: no-store`r`nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`r`nConnection: close`r`n`r`n"
-        $data=[Text.Encoding]::ASCII.GetBytes($head)
-        $stream.Write($data,0,$data.Length)
-        $stream.Write($bytes,0,$bytes.Length)
-    } catch {} finally {$client.Dispose();$body=$null;$bytes=$null}
-}
-} finally {$server.Stop()}
-
-
-
-}
-
