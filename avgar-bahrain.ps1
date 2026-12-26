@@ -1,24 +1,58 @@
 & {
 $session=@{id='';sender=[guid]::NewGuid().ToString('N');last=[datetime]::MinValue;names=@();connected=$false}
 $endpoint='https://avgar-bahrain-live.brightcargo17.chatgpt.site'
+Add-Type -AssemblyName System.Net.Http
 function Invoke-Panel($route,$data){
  $data.id=$session.id
  $data.sender=$session.sender
- $bytes=[Text.Encoding]::UTF8.GetBytes(($data|ConvertTo-Json -Compress))
- for($tryNo=1;$tryNo -le 3;$tryNo++){
-  try{
-   $res=Invoke-RestMethod -Uri "$endpoint/$route" -Method Post -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop
-   if($res.ok -or $null -ne $res.pick){return $res}
-   throw 'Ответ сайта не распознан'
-  }catch{
-   $status=[int]$_.Exception.Response.StatusCode
-   if($status -eq 404){throw 'Код не найден или истёк. Создайте новый сеанс.'}
-   if($status -in 400,403){throw "Сеанс уже занят или запрос отклонён (HTTP $status). Создайте новый сеанс."}
-   if($tryNo -eq 3){throw}
-   Write-Warning "Нет подтверждения от сайта. Повтор $tryNo из 2"
-   Start-Sleep -Seconds 2
-  }
+ $json=ConvertTo-Json -InputObject $data -Compress -Depth 4
+ $handler=[Net.Http.HttpClientHandler]::new()
+ $handler.AllowAutoRedirect=$false
+ $handler.UseCookies=$false
+ if($PSVersionTable.PSVersion.Major -le 5 -and $handler.PSObject.Properties['SslProtocols']){
+  try{$handler.SslProtocols=[Security.Authentication.SslProtocols]::Tls12}catch [System.NotSupportedException]{}
  }
+ $client=[Net.Http.HttpClient]::new($handler)
+ $client.Timeout=[TimeSpan]::FromSeconds(30)
+ $client.DefaultRequestHeaders.ExpectContinue=$false
+ $client.DefaultRequestHeaders.Accept.ParseAdd('application/json')
+ $client.DefaultRequestHeaders.UserAgent.ParseAdd('AvgarBahrain/2.1')
+ try{
+  for($tryNo=1;$tryNo -le 3;$tryNo++){
+   $body=[Net.Http.StringContent]::new($json,[Text.Encoding]::UTF8,'application/json')
+   $response=$null
+   $status=0
+   try{
+    $response=$client.PostAsync("$endpoint/$route",$body).GetAwaiter().GetResult()
+    $status=[int]$response.StatusCode
+    if($status -ne 200){throw "HTTP $status"}
+    $content=$response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    $res=ConvertFrom-Json -InputObject $content -ErrorAction Stop
+    if($res.ok -eq $true -or $null -ne $res.pick){return $res}
+    throw 'Unexpected reply'
+   }catch{
+    $cause=$_.Exception.GetBaseException()
+    if($status -eq 404){throw 'Код не найден или истёк. Создайте новый сеанс.'}
+    if($status -eq 403){throw 'HTTP 403. Доступ отклонён. Проверьте код и убедитесь, что сеанс не занят.'}
+    if($status -eq 407){throw 'HTTP 407. Прокси требует входа.'}
+    if($status -ge 300 -and $status -lt 400){throw "HTTP $status. Сеть перенаправила запрос. Проверьте вход в сеть."}
+    if($status -eq 200){throw 'HTTP 200, но ответ не соответствует формату панели. Проверьте доступность сайта в этой сети.'}
+    if($status -gt 0){
+     $reason="HTTP $status"
+     if($status -notin 408,409,429,500,502,503,504){throw $reason}
+    }elseif($cause -is [OperationCanceledException]){$reason='Сайт не ответил за 30 секунд'}
+    elseif($cause -is [Security.Authentication.AuthenticationException]){throw "Ошибка защищённого соединения TLS: $($cause.Message)"}
+    elseif($cause -is [Net.Sockets.SocketException]){$reason="Сетевая ошибка $($cause.SocketErrorCode): $($cause.Message)"}
+    else{$reason="$($cause.GetType().Name): $($cause.Message)"}
+    if($tryNo -eq 3){throw $reason}
+    Write-Warning "$reason. Автоматический повтор $tryNo из 2. На сайте ничего нажимать не нужно."
+    Start-Sleep -Seconds (2*$tryNo)
+   }finally{
+    if($response){$response.Dispose()}
+    $body.Dispose()
+   }
+  }
+ }finally{$client.Dispose()}
 }
 function Publish-Step($stage,$count=0,$hits=0,$share=$false){
  if(!$session.id){return}
@@ -214,7 +248,7 @@ function Invoke-Action($action,$id){
 }
 
 
-Write-Host "avgar × bahrain · $endpoint"
+Write-Host "avgar × bahrain 2.1 · $endpoint"
 Write-Host 'Сканер покажет историю команд, запусков и DNS в этой консоли. Не показывайте экран с личными данными.'
 Write-Host 'Владельцу сеанса можно передать этапы и счётчики. Только после отдельного согласия — до 100 имён файлов. Передавайте данные только знакомому получателю. Доступ к отчёту длится час.'
 $code=(Read-Host 'Введите код от владельца панели или Enter для локального режима').Trim()
@@ -300,4 +334,5 @@ if($r.paths.Count){
  }
 }
 }
+
 
