@@ -1,16 +1,38 @@
 & {
-$session=@{id='';last=[datetime]::MinValue;names=[Collections.Generic.List[string]]::new()}
-$endpoint='https://avgar-bahrain-live.brightcargo17.chatgpt.site/push'
+$session=@{id='';sender=[guid]::NewGuid().ToString('N');last=[datetime]::MinValue;names=@();connected=$false}
+$endpoint='https://avgar-bahrain-live.brightcargo17.chatgpt.site'
+function Invoke-Panel($route,$data){
+ $data.id=$session.id
+ $data.sender=$session.sender
+ $bytes=[Text.Encoding]::UTF8.GetBytes(($data|ConvertTo-Json -Compress))
+ for($tryNo=1;$tryNo -le 3;$tryNo++){
+  try{
+   $res=Invoke-RestMethod -Uri "$endpoint/$route" -Method Post -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop
+   if($res.ok -or $null -ne $res.pick){return $res}
+   throw 'Ответ сайта не распознан'
+  }catch{
+   $status=[int]$_.Exception.Response.StatusCode
+   if($status -eq 404){throw 'Код не найден или истёк. Создайте новый сеанс.'}
+   if($status -in 400,403){throw "Сеанс уже занят или запрос отклонён (HTTP $status). Создайте новый сеанс."}
+   if($tryNo -eq 3){throw}
+   Write-Warning "Нет подтверждения от сайта. Повтор $tryNo из 2"
+   Start-Sleep -Seconds 2
+  }
+ }
+}
 function Publish-Step($stage,$count=0,$hits=0,$share=$false){
  if(!$session.id){return}
- if($stage -eq 7 -and ([datetime]::UtcNow-$session.last).TotalSeconds -lt 5){return}
+ if($stage -eq 7 -and $count -gt 0 -and ([datetime]::UtcNow-$session.last).TotalSeconds -lt 5){return}
  $session.last=[datetime]::UtcNow
- $payload=@{id=$session.id;stage=$stage;count=$count;hits=$hits}
- if($share){$payload.names=$session.names.ToArray()}
+ $payload=@{stage=$stage;count=$count;hits=$hits}
+ if($share){$payload.names=$session.names}
  try{
- $reply=Invoke-RestMethod -Uri $endpoint -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($payload|ConvertTo-Json -Compress))) -TimeoutSec 8 -MaximumRedirection 0 -ErrorAction Stop
- if(!$reply.ok){throw 'offline'}
- }catch{Write-Warning 'Отправка не подтверждена. Проверьте код и соединение. Дальше проверка только локальная.';$session.id=''}
+  $null=Invoke-Panel push $payload
+  $session.connected=$true
+ }catch{
+  $session.connected=$false
+  Write-Warning "Этап $stage не подтверждён. $($_.Exception.Message)"
+ }
 }
 Add-Type -AssemblyName Microsoft.VisualBasic
 $ErrorActionPreference='Stop'
@@ -154,6 +176,7 @@ function Invoke-Action($action,$id){
         $all=[Collections.Generic.List[string]]::new()
         $roots=@(Get-PSDrive -PSProvider FileSystem | Where-Object {$_.Used -gt 0 -and !$_.DisplayRoot -and $_.Root -match '^[A-Za-z]:\\$' -and [IO.DriveInfo]::new($_.Root).DriveType -ne 'Network'} | Select-Object -ExpandProperty Root -Unique)
         $seen=0
+        Publish-Step 7
         foreach($root in $roots){
             Write-Host "[7/7] Проверка $root" -ForegroundColor Cyan
             Write-Progress -Activity "avgar × bahrain" -Status "Поиск на $root" -PercentComplete -1
@@ -165,8 +188,8 @@ function Invoke-Action($action,$id){
             } | ForEach-Object {
                 $f=$_
                 $all.Add("$($f.FullName) · $($f.LastWriteTime)")
-                if($f -is [IO.FileInfo] -and $session.names.Count -lt 100 -and $f.Name -notmatch "[\p{Cc}\p{Cf}]"){$session.names.Add($f.Name)}
-                if(Test-Candidate $f){$list.Add(@{path=$f.FullName;size=$f.Length;stamp=$f.LastWriteTimeUtc.Ticks})}
+
+                if((Test-Candidate $f) -and $f.FullName -notmatch "[\p{Cc}\p{Cf}]"){$list.Add(@{path=$f.FullName;size=$f.Length;stamp=$f.LastWriteTimeUtc.Ticks})}
             }
         }
         $script:files=$list.ToArray()
@@ -197,21 +220,57 @@ Write-Host 'Владельцу сеанса можно передать этап
 $code=(Read-Host 'Введите код от владельца панели или Enter для локального режима').Trim()
 if($code){
  if($code -notmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$'){Write-Warning 'Неверный код';return}
- if((Read-Host 'Разрешить передачу этапов и счётчиков? Введите 1 для согласия') -eq '1'){$session.id=$code}
+ if((Read-Host 'Разрешить передачу этапов и счётчиков? Введите 1 для согласия') -eq '1'){$session.id=$code.ToLowerInvariant()}
 }
 if((Read-Host 'Начать проверку? Введите 1 для согласия') -ne '1'){return}
+if($session.id){
+ Publish-Step 1
+ if(!$session.connected){Write-Warning 'Проверка не началась. Проверьте соединение и код.';return}
+ Write-Host 'Соединение подтверждено сайтом. Передача включена.' -ForegroundColor Green
+}else{Write-Host 'Локальная проверка. Передача отключена.'}
 try {$r=Invoke-Action scan} finally {Write-Progress -Activity 'avgar × bahrain' -Completed}
 Write-Host "Проверено объектов: $($r.count). Совпадений: $($r.all.Count)"
 $r.all | Out-Host
 if($session.id){
+ $session.names=@($script:files | Select-Object -First 100 | ForEach-Object {[IO.Path]::GetFileName($_.path)})
  $share=$false
  if($session.names.Count){
- Write-Host "Список для отправки владельцу сеанса $($session.id) на $endpoint"
- $session.names | ForEach-Object {Write-Host "• $_"}
- $share=(Read-Host 'Отправить именно эти имена без путей? Введите ДА для согласия, иначе Enter') -eq 'ДА'
+  Write-Host "Можно отправить эти имена без путей владельцу сеанса $($session.id). Он сможет предложить одну позицию для проверки."
+  for($i=0;$i -lt $session.names.Count;$i++){Write-Host "$($i+1). $($session.names[$i])"}
+  $share=(Read-Host 'Передать список и ждать предложения до 3 минут? ДА или Enter для отказа') -eq 'ДА'
  }
  Publish-Step 8 $r.count $r.all.Count $share
- if($session.id){Write-Host 'Итоговые счётчики переданы.';if($share){Write-Host 'Имена переданы.'}}
+ if(!$session.connected){Write-Warning 'Получение итогов не подтверждено.';return}
+ Write-Host 'Сайт подтвердил получение итогов.' -ForegroundColor Green
+ if(!$share){return}
+ Write-Host 'Ожидание предложения. Ctrl+C завершает сеанс на этом ПК. Без вашего выбора ничего не удалится.'
+ $until=[datetime]::UtcNow.AddMinutes(3)
+ $pick=-1
+ while([datetime]::UtcNow -lt $until){
+  $reply=Invoke-Panel question @{}
+  $pick=[int]$reply.pick
+  if($pick -ge 0){break}
+  Start-Sleep -Seconds 4
+ }
+ if($pick -lt 0 -or $pick -ge $session.names.Count){Write-Host 'Предложений нет.';return}
+ $entry=$script:files[$pick]
+ Write-Host "Предложение № $($pick+1). Проверьте путь и размер на этом ПК:" -ForegroundColor Yellow
+ Write-Host $entry.path
+ Write-Host "$($entry.size) байт"
+ $answer=2
+ $choice=Read-Host 'Для перемещения в корзину введите номер показанного файла. Enter — отклонить'
+ if($choice -ceq [string]($pick+1)){
+  Add-Type -AssemblyName System.Windows.Forms
+  $local=$script:files[([int]$choice-1)]
+  if([Windows.Forms.MessageBox]::Show("Переместить в корзину только этот файл?`n$($local.path)`n$($local.size) байт",'Подтвердите действие','YesNo','Warning','Button2') -eq 'Yes'){
+   $script:files=@($local)
+   $result=Invoke-Action recycle $r.id | ConvertFrom-Json
+   if($result.done -eq 1){$answer=1;Write-Host 'Перемещено в корзину'}else{$answer=3;Write-Warning 'Файл изменился или недоступен.'}
+  }
+ }
+ if($answer -eq 2){Write-Host 'Отклонено. Файлы не изменены.'}
+ $null=Invoke-Panel answer @{pick=$pick;answer=$answer}
+ return
 }
 if($r.paths.Count){
  Add-Type -AssemblyName System.Windows.Forms
@@ -241,3 +300,4 @@ if($r.paths.Count){
  }
 }
 }
+
